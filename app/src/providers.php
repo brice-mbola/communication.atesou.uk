@@ -402,13 +402,20 @@ function ai_dispatch(string $prompt, int $conversationId): array {
          VALUES(?,?,?,NOW())'
     )->execute([$conversationId,'user',$prompt]);
 
-    // Résumé éventuel des anciens messages.
-    $memoryUpdated = update_conversation_memory(
-        $userId,
-        $conversationId,
-        $providers,
-        $keys
-    );
+    // Détection métier avant le résumé : les échanges métier ne sont
+    // jamais envoyés au fournisseur de résumé mémoire.
+    $isKnowledgeQuestion = knowledge_engine_is_business_question($prompt);
+
+    // Les résumés généraux conservent le comportement historique.
+    $memoryUpdated = false;
+    if (!$isKnowledgeQuestion) {
+        $memoryUpdated = update_conversation_memory(
+            $userId,
+            $conversationId,
+            $providers,
+            $keys
+        );
+    }
 
     // Lecture du résumé actualisé.
     $q = db()->prepare(
@@ -428,6 +435,45 @@ function ai_dispatch(string $prompt, int $conversationId): array {
     );
     $q->execute([$conversationId]);
     $recent = array_reverse($q->fetchAll());
+
+    // Les questions métier passent par le moteur local.
+    // Le PlanBuilder reçoit seulement la question et le schéma.
+    if ($isKnowledgeQuestion) {
+        try {
+            return knowledge_engine_dispatch(
+                $prompt,
+                $userId,
+                $conversationId,
+                $providers,
+                $keys
+            );
+        } catch (Throwable $e) {
+            error_log('[ATESOU Knowledge Engine V2] '.$e->getMessage());
+
+            $answer = "Je n'ai pas pu établir un résultat métier suffisamment fiable. ".
+                "Le moteur a refusé le plan ou n'a pas pu vérifier les données. ".
+                "Aucun chiffre non vérifié ne sera affiché.";
+
+            db()->prepare(
+                'INSERT INTO messages(conversation_id,role,content,provider,created_at)
+                 VALUES(?,?,?,?,NOW())'
+            )->execute([$conversationId,'assistant',$answer,'local']);
+
+            db()->prepare(
+                'UPDATE conversations SET updated_at=NOW() WHERE id=?'
+            )->execute([$conversationId]);
+
+            return [
+                'answer'=>$answer,
+                'provider'=>'local',
+                'provider_label'=>'ATESOU IA · contrôle de sécurité',
+                'conversation_id'=>$conversationId,
+                'latency_ms'=>0,
+                'fallback_used'=>false,
+                'memory_summary_updated'=>false
+            ];
+        }
+    }
 
     $system =
         'Tu es l’assistant professionnel d’ATESOU. '.
