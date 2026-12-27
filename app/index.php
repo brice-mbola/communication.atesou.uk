@@ -1,0 +1,95 @@
+<?php
+declare(strict_types=1);
+require __DIR__ . '/src/bootstrap.php';
+
+$action = $_GET['action'] ?? 'dashboard';
+if ($action === 'logout') {
+    $_SESSION = [];
+    session_destroy();
+    header('Location: index.php');
+    exit;
+}
+if ($action === 'login' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+    csrf_check();
+    $login = trim((string)($_POST['login'] ?? ''));
+    $password = (string)($_POST['password'] ?? '');
+    $stmt = db()->prepare('SELECT id, display_name, login, password_hash, role, active FROM users WHERE login = ? LIMIT 1');
+    $stmt->execute([$login]);
+    $user = $stmt->fetch();
+    if ($user && (int)$user['active'] === 1 && password_verify($password, $user['password_hash'])) {
+        session_regenerate_id(true);
+        $_SESSION['user_id'] = (int)$user['id'];
+        $_SESSION['display_name'] = $user['display_name'];
+        $_SESSION['role'] = $user['role'];
+        header('Location: index.php');
+        exit;
+    }
+    flash('error', 'Identifiant ou mot de passe incorrect.');
+    header('Location: index.php?action=login');
+    exit;
+}
+if ($action === 'api-chat' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+    require_admin();
+    csrf_check();
+    header('Content-Type: application/json; charset=utf-8');
+    try {
+        $body = json_decode((string)file_get_contents('php://input'), true, 512, JSON_THROW_ON_ERROR);
+        $prompt = trim((string)($body['message'] ?? ''));
+        $conversationId = isset($body['conversation_id']) ? (int)$body['conversation_id'] : 0;
+        if ($prompt === '' || mb_strlen($prompt) > 12000) {
+            throw new RuntimeException('Message vide ou trop long (maximum 12 000 caractères).');
+        }
+        $result = ai_dispatch($prompt, $conversationId);
+        echo json_encode(['ok' => true] + $result, JSON_UNESCAPED_UNICODE);
+    } catch (Throwable $e) {
+        http_response_code(400);
+        echo json_encode(['ok' => false, 'error' => $e->getMessage()], JSON_UNESCAPED_UNICODE);
+    }
+    exit;
+}
+
+if (!is_logged_in()) {
+    render('login', ['title' => 'Connexion']);
+    exit;
+}
+require_admin();
+
+if ($action === 'new-chat') {
+    $stmt = db()->prepare('INSERT INTO conversations(user_id, title, created_at, updated_at) VALUES(?,?,NOW(),NOW())');
+    $stmt->execute([current_user_id(), 'Nouvelle discussion']);
+    header('Location: index.php?conversation=' . db()->lastInsertId());
+    exit;
+}
+if ($action === 'conversation-title' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+    csrf_check();
+    $id = (int)($_POST['id'] ?? 0);
+    $title = trim((string)($_POST['title'] ?? ''));
+    if ($id && $title !== '') {
+        db()->prepare('UPDATE conversations SET title=? WHERE id=? AND user_id=?')->execute([mb_substr($title,0,180),$id,current_user_id()]);
+    }
+    header('Location: index.php?conversation=' . $id);
+    exit;
+}
+$conversationId = (int)($_GET['conversation'] ?? 0);
+if (!$conversationId) {
+    $stmt = db()->prepare('SELECT id FROM conversations WHERE user_id=? ORDER BY updated_at DESC LIMIT 1');
+    $stmt->execute([current_user_id()]);
+    $conversationId = (int)($stmt->fetchColumn() ?: 0);
+}
+$messages = [];
+$currentConversation = null;
+if ($conversationId) {
+    $stmt = db()->prepare('SELECT * FROM conversations WHERE id=? AND user_id=?');
+    $stmt->execute([$conversationId,current_user_id()]);
+    $currentConversation = $stmt->fetch() ?: null;
+    if ($currentConversation) {
+        $stmt = db()->prepare('SELECT role, content, provider, created_at FROM messages WHERE conversation_id=? ORDER BY id ASC');
+        $stmt->execute([$conversationId]);
+        $messages = $stmt->fetchAll();
+    } else { $conversationId = 0; }
+}
+$history = db()->prepare('SELECT id,title,updated_at FROM conversations WHERE user_id=? ORDER BY updated_at DESC LIMIT 30');
+$history->execute([current_user_id()]);
+$providers = provider_status();
+$usage = db()->query("SELECT provider, COALESCE(SUM(cost_usd),0) total FROM api_usage WHERE created_at >= DATE_FORMAT(NOW(),'%Y-%m-01') GROUP BY provider")->fetchAll();
+render('dashboard', compact('messages','conversationId','currentConversation','history','providers','usage') + ['title'=>'Accueil']);

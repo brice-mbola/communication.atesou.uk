@@ -1,0 +1,24 @@
+
+# Secrets et configuration locale
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+/run/
+secrets/
+
+# Sauvegardes et données locales
+*.bak
+*.bak-*
+*.dump
+*.sql.gz
+*.zip
+*.log
+
+# Dépendances et fichiers temporaires
+.DS_Store
+
+# Sauvegardes internes : ne jamais publier
+/backups/
+*.corrected-full

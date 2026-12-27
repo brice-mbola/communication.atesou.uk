@@ -1,0 +1,22 @@
+services:
+  communication:
+    container_name: atesou-communication-web
+    image: apache-php-mysql-web
+    restart: unless-stopped
+    group_add:
+      - "2901"
+    env_file:
+      - /etc/atesou/atesou-communication.env
+    volumes:
+      - ./app:/var/www/html
+      - /etc/atesou/nvidia_api_key:/run/atesou-keys/nvidia:ro
+      - /etc/atesou/gemini_api_key:/run/atesou-keys/gemini:ro
+      - /etc/atesou/vaaya_api_key:/run/atesou-keys/vaaya:ro
+      - /etc/atesou/groq_api_key:/run/atesou-keys/groq:ro
+    networks:
+      - webnet
+
+networks:
+  webnet:
+    external: true
+    name: apache-php-mysql_webnet
