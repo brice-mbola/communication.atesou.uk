@@ -12,10 +12,12 @@
   e.preventDefault();const message=input.value.trim();if(!message)return;
   addMessage('user',message);input.value='';const button=form.querySelector('button');button.disabled=true;button.textContent='…';
   try{
-   const response=await fetch('index.php?action=api-chat',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':document.getElementById('csrf').value},body:JSON.stringify({message,conversation_id:window.ATESOU?.conversationId||0})});
+   const response=await fetch('index.php?action=api-chat',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':document.getElementById('csrf').value},body:JSON.stringify({message,conversation_id:window.ATESOU?.conversationId||0,provider:document.querySelector('input[name=provider]:checked')?.value||''})});
    const data=await response.json();if(!response.ok||!data.ok)throw new Error(data.error||'Erreur inconnue');
    window.ATESOU.conversationId=data.conversation_id;addMessage('assistant',data.answer,data.provider_label+' · '+data.latency_ms+' ms');
-  }catch(err){addMessage('assistant','Erreur : '+err.message)}
+   // Résumé de mémoire en arrière-plan, sans retarder la réponse.
+   fetch('index.php?action=api-memory',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json','X-CSRF-Token':document.getElementById('csrf').value},body:JSON.stringify({conversation_id:data.conversation_id})}).catch(()=>{});
+  }catch(err){addMessage('assistant','Erreur : '+err.message);if(!input.value)input.value=message}
   finally{button.disabled=false;button.textContent='➤';messages.scrollTop=messages.scrollHeight}
  });
 })();

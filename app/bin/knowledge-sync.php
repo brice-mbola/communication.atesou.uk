@@ -8,6 +8,9 @@ declare(strict_types=1);
  * Aucun appel à un fournisseur IA.
  */
 
+if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
+require __DIR__.'/../src/column-policy.php';
+
 set_time_limit(0);
 ini_set('memory_limit', '256M');
 
@@ -28,9 +31,6 @@ $allowedSchemas = [
     'gestion',
     'transport'
 ];
-
-$secretPattern =
-    '/password|passwd|pwd|mdp|secret|token|hash|api[_-]?key|private[_-]?key|credential|auth/i';
 
 try {
     $source = new PDO(
@@ -94,8 +94,19 @@ try {
 
         try {
             if (!in_array($schema, $allowedSchemas, true)
-                || !preg_match('/^[A-Za-z0-9_]+$/', $table)) {
+                || !preg_match('/^[A-Za-z0-9_]+$/D', $table)) {
                 throw new RuntimeException("Source non autorisée.");
+            }
+
+            // Table interdite : aucune copie, et purge d'une copie ancienne.
+            if (table_blocked($schema, $table)) {
+                $purge = $knowledge->prepare('DELETE FROM knowledge_records WHERE source_id=?');
+                $purge->execute([$sourceId]);
+                $deleted += $purge->rowCount();
+                $knowledge->prepare("UPDATE knowledge_sources SET row_count=0, sync_status='blocked' WHERE id=?")
+                    ->execute([$sourceId]);
+                echo "$schema.$table | interdite, ignorée\n";
+                continue;
             }
 
             $columns = json_decode(
@@ -120,9 +131,7 @@ try {
             }
 
             foreach ($columns as $column) {
-                if (!is_string($column)
-                    || !preg_match('/^[A-Za-z0-9_]+$/', $column)
-                    || preg_match($secretPattern, $column)) {
+                if (!column_storable($column)) {
                     throw new RuntimeException(
                         "Colonne interdite dans le catalogue."
                     );
@@ -148,32 +157,6 @@ try {
             $knowledge->beginTransaction();
 
             $knowledge->exec("DELETE FROM tmp_knowledge_keys");
-
-            $upsert = $knowledge->prepare("
-                INSERT INTO knowledge_records
-                (
-                    source_id, source_key, source_key_hash,
-                    data_json, row_hash, synced_at
-                )
-                VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-                ON DUPLICATE KEY UPDATE
-                    synced_at = IF(
-                        BINARY row_hash <> BINARY VALUES(row_hash),
-                        CURRENT_TIMESTAMP,
-                        synced_at
-                    ),
-                    data_json = IF(
-                        BINARY row_hash <> BINARY VALUES(row_hash),
-                        VALUES(data_json),
-                        data_json
-                    ),
-                    row_hash = VALUES(row_hash)
-            ");
-
-            $mark = $knowledge->prepare("
-                INSERT IGNORE INTO tmp_knowledge_keys
-                (source_key_hash) VALUES (?)
-            ");
 
             $lastPk = null;
             $hasLastPk = false;
@@ -204,46 +187,53 @@ try {
                     break;
                 }
 
+                $rows = [];
                 foreach ($batch as $row) {
                     $lastPk = $row[$pk];
                     $hasLastPk = true;
 
-                    $sourceKey = json_encode(
-                        [$pk => $lastPk],
-                        JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE
-                    );
-
-                    $keyHash = hash('sha256', $sourceKey);
-
+                    $sourceKey = json_encode([$pk => $lastPk], JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
                     $dataJson = json_encode(
                         $row,
-                        JSON_THROW_ON_ERROR
-                        | JSON_INVALID_UTF8_SUBSTITUTE
-                        | JSON_UNESCAPED_UNICODE
-                        | JSON_UNESCAPED_SLASHES
+                        JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE
+                        | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
                     );
-
-                    $rowHash = hash('sha256', $dataJson);
-
-                    $upsert->execute([
-                        $sourceId,
-                        $sourceKey,
-                        $keyHash,
-                        $dataJson,
-                        $rowHash
-                    ]);
-
-                    $affected = $upsert->rowCount();
-
-                    if ($affected === 1) {
-                        $tableInserted++;
-                    } elseif ($affected === 2) {
-                        $tableUpdated++;
-                    }
-
-                    $mark->execute([$keyHash]);
-                    $tableRows++;
+                    $rows[hash('sha256', $sourceKey)] = [$sourceKey, $dataJson, hash('sha256', $dataJson)];
                 }
+
+                // Quelques requêtes par lot de 500 lignes au lieu de deux par ligne.
+                $hashes = array_map('strval', array_keys($rows));
+                $in = implode(',', array_fill(0, count($hashes), '?'));
+                $known = $knowledge->prepare(
+                    "SELECT source_key_hash, row_hash FROM knowledge_records
+                     WHERE source_id=? AND source_key_hash IN ($in)"
+                );
+                $known->execute(array_merge([$sourceId], $hashes));
+                $existing = $known->fetchAll(PDO::FETCH_KEY_PAIR);
+
+                $values = [];
+                $changed = 0;
+                foreach ($rows as $keyHash => [$sourceKey, $dataJson, $rowHash]) {
+                    if (($existing[$keyHash] ?? null) === $rowHash) continue;
+                    isset($existing[$keyHash]) ? $tableUpdated++ : $tableInserted++;
+                    array_push($values, $sourceId, $sourceKey, (string)$keyHash, $dataJson, $rowHash);
+                    $changed++;
+                }
+                if ($changed) {
+                    $knowledge->prepare(
+                        "INSERT INTO knowledge_records
+                         (source_id, source_key, source_key_hash, data_json, row_hash, synced_at)
+                         VALUES ".implode(',', array_fill(0, $changed, '(?,?,?,?,?,CURRENT_TIMESTAMP)'))."
+                         ON DUPLICATE KEY UPDATE data_json=VALUES(data_json),
+                         row_hash=VALUES(row_hash), synced_at=CURRENT_TIMESTAMP"
+                    )->execute($values);
+                }
+
+                $knowledge->prepare(
+                    "INSERT IGNORE INTO tmp_knowledge_keys (source_key_hash) VALUES ".
+                    implode(',', array_fill(0, count($hashes), '(?)'))
+                )->execute($hashes);
+                $tableRows += count($batch);
             }
 
             // Supprime uniquement les copies dont la clé

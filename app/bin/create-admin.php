@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
-require __DIR__.'/../src/bootstrap.php';
 if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
+require __DIR__.'/../src/bootstrap.php';
 function hidden_input(string $label): string {
     echo $label;
     $stty = shell_exec('stty -g 2>/dev/null');

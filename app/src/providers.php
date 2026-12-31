@@ -33,8 +33,26 @@ function provider_catalog(): array {
     ];
 }
 
-function provider_order(): array {
-    return ['nvidia','gemini','vaaya','groq'];
+function provider_order(string $preferred = ''): array {
+    $order = ['nvidia','gemini','vaaya','groq'];
+    if (in_array($preferred, $order, true)) {
+        $order = array_values(array_unique(array_merge([$preferred], $order)));
+    }
+    return $order;
+}
+
+/**
+ * Niveau maximal de données qu'un fournisseur peut recevoir
+ * (0 public, 1 interne, 2 sensible). Réglable : COMM_CLEARANCE_GROQ=0
+ */
+function provider_clearance(string $id): int {
+    $default = $id === 'vaaya' ? '0' : '1';
+    $v = envv('COMM_CLEARANCE_'.strtoupper($id), $default);
+    return in_array($v, ['0','1','2'], true) ? (int)$v : 0;
+}
+
+function max_output_tokens(): int {
+    return max(500, min(32000, (int)envv('COMM_MAX_TOKENS', '4000')));
 }
 
 function provider_key(array $p): string {
@@ -56,7 +74,7 @@ function provider_status(): array {
     return $out;
 }
 
-function http_post_json(string $url, array $headers, array $payload): array {
+function http_post_json(string $url, array $headers, array $payload, int $timeout=60): array {
     $json = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
     if ($json === false) {
         throw new RuntimeException('Impossible de préparer la requête JSON.');
@@ -68,8 +86,8 @@ function http_post_json(string $url, array $headers, array $payload): array {
         CURLOPT_RETURNTRANSFER=>true,
         CURLOPT_HTTPHEADER=>$headers,
         CURLOPT_POSTFIELDS=>$json,
-        CURLOPT_CONNECTTIMEOUT=>12,
-        CURLOPT_TIMEOUT=>60
+        CURLOPT_CONNECTTIMEOUT=>min(8, $timeout),
+        CURLOPT_TIMEOUT=>$timeout
     ]);
 
     $raw = curl_exec($ch);
@@ -88,9 +106,7 @@ function http_post_json(string $url, array $headers, array $payload): array {
             ? ($data['error']['message'] ?? $data['message'] ?? 'Réponse API en erreur')
             : 'Réponse API invalide';
 
-        throw new RuntimeException(
-            'HTTP '.$status.' : '.mb_substr((string)$msg,0,220)
-        );
+        throw new RuntimeException('HTTP '.$status.' : '.mb_substr((string)$msg,0,220));
     }
 
     if (!is_array($data)) {
@@ -100,447 +116,284 @@ function http_post_json(string $url, array $headers, array $payload): array {
     return $data;
 }
 
-function call_openai_compatible(
-    array $p,
-    string $key,
-    array $messages,
-    int $maxTokens=1200
-): string {
-    $data = http_post_json(
-        $p['base'],
-        [
-            'Content-Type: application/json',
-            'Authorization: Bearer '.$key
-        ],
-        [
-            'model'=>$p['model'],
-            'messages'=>$messages,
-            'temperature'=>0.3,
-            'max_tokens'=>$maxTokens
-        ]
-    );
-
+function parse_openai_response(array $data): array {
     $text = $data['choices'][0]['message']['content'] ?? null;
-
     if (is_array($text)) {
-        $text = implode("\n",array_map(
-            fn($x)=>is_array($x) ? ($x['text'] ?? '') : '',
-            $text
-        ));
+        $text = implode("\n",array_map(fn($x)=>is_array($x) ? ($x['text'] ?? '') : '', $text));
     }
-
     if (!is_string($text) || trim($text)==='') {
         throw new RuntimeException('Aucun texte retourné.');
     }
-
-    return trim($text);
+    return [
+        'text'=>trim($text),
+        'truncated'=>($data['choices'][0]['finish_reason'] ?? '') === 'length',
+        'in'=>$data['usage']['prompt_tokens'] ?? null,
+        'out'=>$data['usage']['completion_tokens'] ?? null
+    ];
 }
 
-function call_gemini(
-    array $p,
-    string $key,
-    array $messages,
-    int $maxTokens=1200
-): string {
-    $system = 'Tu es l’assistant professionnel d’ATESOU. Réponds en français sauf demande contraire. N’invente jamais de données métier.';
+function parse_gemini_response(array $data): array {
+    $text = '';
+    foreach (($data['candidates'][0]['content']['parts'] ?? []) as $part) {
+        if (empty($part['thought'])) $text .= $part['text'] ?? '';
+    }
+    if (trim($text)==='') {
+        throw new RuntimeException('Gemini n’a retourné aucun texte.');
+    }
+    $u = $data['usageMetadata'] ?? [];
+    return [
+        'text'=>trim($text),
+        'truncated'=>($data['candidates'][0]['finishReason'] ?? '') === 'MAX_TOKENS',
+        'in'=>$u['promptTokenCount'] ?? null,
+        // Les jetons de réflexion sont facturés comme sortie.
+        'out'=>isset($u['candidatesTokenCount'])
+            ? $u['candidatesTokenCount'] + ($u['thoughtsTokenCount'] ?? 0) : null
+    ];
+}
+
+function call_provider(array $p, string $key, array $messages, int $maxTokens, int $timeout): array {
+    if (($p['type'] ?? '') !== 'gemini') {
+        return parse_openai_response(http_post_json(
+            $p['base'],
+            ['Content-Type: application/json', 'Authorization: Bearer '.$key],
+            ['model'=>$p['model'], 'messages'=>$messages, 'temperature'=>0.3, 'max_tokens'=>$maxTokens],
+            $timeout
+        ));
+    }
+
+    $system = [];
     $contents = [];
-
     foreach ($messages as $message) {
-        $role = $message['role'] ?? 'user';
-        $content = (string)($message['content'] ?? '');
-
-        if ($role === 'system') {
-            $system .= "\n\n".$content;
-            continue;
-        }
-
+        if ($message['role'] === 'system') { $system[] = $message['content']; continue; }
         $contents[] = [
-            'role'=>$role === 'assistant' ? 'model' : 'user',
-            'parts'=>[['text'=>$content]]
+            'role'=>$message['role'] === 'assistant' ? 'model' : 'user',
+            'parts'=>[['text'=>$message['content']]]
         ];
     }
 
-    $url = $p['base'].'?key='.rawurlencode($key);
-
-    $data = http_post_json(
-        $url,
-        ['Content-Type: application/json'],
+    // Clé en en-tête : elle n'apparaît pas dans les journaux d'URL.
+    return parse_gemini_response(http_post_json(
+        $p['base'],
+        ['Content-Type: application/json', 'x-goog-api-key: '.$key],
         [
-            'systemInstruction'=>[
-                'parts'=>[['text'=>$system]]
-            ],
+            'systemInstruction'=>['parts'=>[['text'=>implode("\n\n",$system)]]],
             'contents'=>$contents,
-            'generationConfig'=>[
-                'temperature'=>0.3,
-                'maxOutputTokens'=>$maxTokens
-            ]
-        ]
-    );
-
-    $text = $data['candidates'][0]['content']['parts'][0]['text'] ?? '';
-
-    if (!is_string($text) || trim($text)==='') {
-        throw new RuntimeException('Gemini n’a retourné aucun texte.');
-    }
-
-    return trim($text);
+            'generationConfig'=>['temperature'=>0.3, 'maxOutputTokens'=>$maxTokens]
+        ],
+        $timeout
+    ));
 }
 
-function call_provider(
-    array $p,
-    string $key,
-    array $messages,
-    int $maxTokens=1200
-): string {
-    if (($p['type'] ?? '') === 'gemini') {
-        return call_gemini($p,$key,$messages,$maxTokens);
-    }
-
-    return call_openai_compatible($p,$key,$messages,$maxTokens);
+/** Tarifs en USD par million de jetons : COMM_PRICE_GROQ_IN / _OUT. */
+function usage_cost(string $id, ?int $in, ?int $out): float {
+    $pin = envv('COMM_PRICE_'.strtoupper($id).'_IN');
+    $pout = envv('COMM_PRICE_'.strtoupper($id).'_OUT');
+    if (!is_numeric($pin) || !is_numeric($pout)) return 0.0;
+    return ((int)$in * (float)$pin + (int)$out * (float)$pout) / 1000000;
 }
 
-function record_api_usage(
-    int $userId,
-    int $conversationId,
-    string $provider,
-    array $p,
-    int $elapsed
-): void {
+function record_api_usage(int $userId, int $conversationId, string $provider, array $p, int $elapsed, array $result): void {
     db()->prepare(
         'INSERT INTO api_usage
-        (user_id,conversation_id,provider,model,latency_ms,cost_usd,created_at)
-        VALUES(?,?,?,?,?,0,NOW())'
+        (user_id,conversation_id,provider,model,latency_ms,cost_usd,input_tokens,output_tokens,created_at)
+        VALUES(?,?,?,?,?,?,?,?,NOW())'
     )->execute([
-        $userId,
-        $conversationId,
-        $provider,
-        $p['model'],
-        $elapsed
+        $userId, $conversationId, $provider, $p['model'], $elapsed,
+        usage_cost($provider, $result['in'], $result['out']), $result['in'], $result['out']
     ]);
 }
 
-function format_memory_messages(array $rows): array {
-    $messages = [];
+/**
+ * Essaie les fournisseurs dans l'ordre, avec un budget de temps global.
+ * $build reçoit l'habilitation et retourne [messages, niveau envoyé].
+ */
+function call_with_fallback(array $order, callable $build, int $maxTokens, int $minClearance = 0): array {
+    $providers = provider_catalog();
+    $errors = [];
+    $deadline = microtime(true) + 90;
 
-    foreach ($rows as $row) {
-        $role = $row['role'] ?? '';
-        if (!in_array($role,['user','assistant'],true)) {
-            continue;
-        }
+    foreach ($order as $id) {
+        $key = provider_key($providers[$id]);
+        $clearance = provider_clearance($id);
+        if ($key === '' || $clearance < $minClearance) continue;
 
-        $messages[] = [
-            'role'=>$role,
-            'content'=>(string)$row['content']
-        ];
-    }
+        $remaining = (int)($deadline - microtime(true));
+        if ($remaining < 5) break;
 
-    return $messages;
-}
-
-function update_conversation_memory(
-    int $userId,
-    int $conversationId,
-    array $providers,
-    array $keys
-): bool {
-    $stmt = db()->prepare(
-        'SELECT memory_summary,memory_last_message_id
-         FROM conversations WHERE id=? AND user_id=?'
-    );
-    $stmt->execute([$conversationId,$userId]);
-    $conversation = $stmt->fetch();
-
-    if (!$conversation) {
-        return false;
-    }
-
-    $lastSummaryId = (int)$conversation['memory_last_message_id'];
-
-    $stmt = db()->prepare(
-        'SELECT id,role,content
-         FROM messages
-         WHERE conversation_id=? AND id>?
-         ORDER BY id ASC'
-    );
-    $stmt->execute([$conversationId,$lastSummaryId]);
-    $pending = $stmt->fetchAll();
-
-    // On conserve les 20 derniers messages détaillés.
-    // Le résumé est déclenché par lots pour éviter un appel supplémentaire à chaque tour.
-    if (count($pending) <= 30) {
-        return false;
-    }
-
-    $oldCount = count($pending)-20;
-    $oldMessages = array_slice($pending,0,$oldCount);
-
-    if (!$oldMessages) {
-        return false;
-    }
-
-    $previousSummary = trim((string)($conversation['memory_summary'] ?? ''));
-
-    $transcript = [];
-    foreach ($oldMessages as $m) {
-        $role = $m['role']==='assistant' ? 'ATESOU IA' : 'Utilisateur';
-        $transcript[] = $role.': '.mb_substr((string)$m['content'],0,5000);
-    }
-
-    $summaryPrompt =
-        "Mets à jour le résumé de mémoire de cette conversation ATESOU.\n".
-        "Conserve les faits importants, projets, décisions, préférences, contraintes, ".
-        "noms de systèmes et tâches en cours. Supprime les répétitions et les détails inutiles.\n".
-        "N'invente aucune information. Réponds uniquement avec le résumé actualisé, ".
-        "en français, de façon compacte (maximum 1200 mots).\n\n".
-        "ANCIEN RESUME :\n".
-        ($previousSummary !== '' ? $previousSummary : '(Aucun résumé précédent)')."\n\n".
-        "NOUVEAUX ECHANGES A INTEGRER :\n".
-        implode("\n\n",$transcript);
-
-    $summaryMessages = [
-        [
-            'role'=>'system',
-            'content'=>'Tu es le gestionnaire de mémoire d’ATESOU IA. Tu produis des résumés fidèles, compacts et factuels.'
-        ],
-        ['role'=>'user','content'=>$summaryPrompt]
-    ];
-
-    foreach (provider_order() as $id) {
-        if (empty($keys[$id])) {
-            continue;
-        }
-
+        [$messages, $level] = $build($clearance);
         $started = microtime(true);
 
         try {
-            $summary = call_provider(
-                $providers[$id],
-                $keys[$id],
-                $summaryMessages,
-                500
-            );
-
-            $elapsed = (int)round((microtime(true)-$started)*1000);
-            $lastOldId = (int)$oldMessages[count($oldMessages)-1]['id'];
-
-            db()->prepare(
-                'UPDATE conversations
-                 SET memory_summary=?,memory_last_message_id=?,memory_updated_at=NOW()
-                 WHERE id=? AND user_id=?'
-            )->execute([
-                mb_substr($summary,0,30000),
-                $lastOldId,
-                $conversationId,
-                $userId
-            ]);
-
-            record_api_usage(
-                $userId,
-                $conversationId,
-                $id,
-                $providers[$id],
-                $elapsed
-            );
-
-            return true;
-
+            $result = call_provider($providers[$id], $key, $messages, $maxTokens, min(45, $remaining));
+            return $result + [
+                'id'=>$id, 'provider'=>$providers[$id], 'level'=>$level,
+                'latency_ms'=>(int)round((microtime(true)-$started)*1000),
+                'failed'=>count($errors)
+            ];
         } catch (Throwable $e) {
-            error_log(
-                '[ATESOU memory] '.$id.' : '.mb_substr($e->getMessage(),0,250)
-            );
+            $errors[] = $providers[$id]['label'].': '.mb_substr($e->getMessage(),0,220);
+            error_log('[ATESOU failover] '.$id.' : '.mb_substr($e->getMessage(),0,250));
         }
     }
 
-    // La mémoire ne doit pas bloquer une conversation si le résumé échoue.
-    return false;
+    throw new RuntimeException($errors
+        ? 'Tous les fournisseurs IA ont échoué. '.implode(' | ',$errors)
+        : 'Aucun fournisseur IA configuré et habilité.');
 }
 
-function ai_dispatch(string $prompt, int $conversationId): array {
-    $userId = current_user_id();
-    $providers = provider_catalog();
-    $keys = [];
-
-    foreach (provider_order() as $id) {
-        $keys[$id] = provider_key($providers[$id]);
-    }
-
-    $configured = array_filter($keys,fn($key)=>$key!=='');
-    if (!$configured) {
-        throw new RuntimeException('Aucun fournisseur IA configuré.');
-    }
-
-    if ($conversationId) {
-        $q = db()->prepare(
-            'SELECT id FROM conversations WHERE id=? AND user_id=?'
-        );
-        $q->execute([$conversationId,$userId]);
-
-        if (!$q->fetch()) {
-            throw new RuntimeException('Conversation introuvable.');
-        }
-    } else {
-        $title = mb_substr(
-            preg_replace('/\s+/u',' ',$prompt),
-            0,
-            70
-        );
-
-        db()->prepare(
-            'INSERT INTO conversations(user_id,title,created_at,updated_at)
-             VALUES(?,?,NOW(),NOW())'
-        )->execute([
-            $userId,
-            $title ?: 'Nouvelle discussion'
-        ]);
-
-        $conversationId = (int)db()->lastInsertId();
-    }
-
-    // Le message utilisateur est enregistré une seule fois.
-    db()->prepare(
-        'INSERT INTO messages(conversation_id,role,content,created_at)
-         VALUES(?,?,?,NOW())'
-    )->execute([$conversationId,'user',$prompt]);
-
-    // Résumé éventuel des anciens messages.
-    $memoryUpdated = update_conversation_memory(
-        $userId,
-        $conversationId,
-        $providers,
-        $keys
-    );
-
-    // Lecture du résumé actualisé.
-    $q = db()->prepare(
-        'SELECT memory_summary FROM conversations
-         WHERE id=? AND user_id=?'
-    );
+function owned_conversation(int $userId, int $conversationId): array {
+    $q = db()->prepare('SELECT * FROM conversations WHERE id=? AND user_id=?');
     $q->execute([$conversationId,$userId]);
-    $summary = trim((string)($q->fetchColumn() ?: ''));
+    $row = $q->fetch();
+    if (!$row) throw new RuntimeException('Conversation introuvable.');
+    return $row;
+}
 
-    // Les 20 derniers messages détaillés.
-    $q = db()->prepare(
-        'SELECT role,content
-         FROM messages
-         WHERE conversation_id=?
-         ORDER BY id DESC
-         LIMIT 20'
+/** Résumé des anciens messages, lancé après la réponse par une requête séparée. */
+function update_conversation_memory(int $userId, int $conversationId): bool {
+    $conversation = owned_conversation($userId, $conversationId);
+    $lastId = (int)$conversation['memory_last_message_id'];
+
+    $stmt = db()->prepare(
+        'SELECT id,role,content,sensitivity FROM messages
+         WHERE conversation_id=? AND id>? ORDER BY id ASC'
     );
-    $q->execute([$conversationId]);
-    $recent = array_reverse($q->fetchAll());
+    $stmt->execute([$conversationId,$lastId]);
+    $pending = $stmt->fetchAll();
+    if (count($pending) <= 30) return false;
 
+    $old = array_slice($pending, 0, min(count($pending)-20, 40));
+    $previous = trim((string)($conversation['memory_summary'] ?? ''));
+    $level = $previous !== '' ? (int)$conversation['memory_sensitivity'] : 0;
+    $transcript = [];
+    foreach ($old as $m) {
+        $level = max($level, (int)$m['sensitivity']);
+        $transcript[] = ($m['role']==='assistant' ? 'ATESOU IA' : 'Utilisateur').': '.mb_substr((string)$m['content'],0,5000);
+    }
+
+    $messages = [
+        ['role'=>'system','content'=>'Tu es le gestionnaire de mémoire d’ATESOU IA. Tu produis des résumés fidèles, compacts et factuels.'],
+        ['role'=>'user','content'=>
+            "Mets à jour le résumé de mémoire de cette conversation ATESOU.\n".
+            "Conserve les faits importants, projets, décisions, préférences, contraintes, ".
+            "noms de systèmes et tâches en cours. Supprime les répétitions et les détails inutiles.\n".
+            "N'invente aucune information. Réponds uniquement avec le résumé actualisé, ".
+            "en français, de façon compacte (maximum 1200 mots).\n\n".
+            "ANCIEN RESUME :\n".($previous !== '' ? $previous : '(Aucun résumé précédent)')."\n\n".
+            "NOUVEAUX ECHANGES A INTEGRER :\n".implode("\n\n",$transcript)]
+    ];
+
+    try {
+        $r = call_with_fallback(provider_order(), fn(int $c) => [$messages, $level], max_output_tokens(), $level);
+    } catch (Throwable $e) {
+        error_log('[ATESOU memory] '.mb_substr($e->getMessage(),0,250));
+        return false;
+    }
+    // Un résumé tronqué ne remplace pas la mémoire existante.
+    if ($r['truncated']) return false;
+
+    // La condition sur l'ancien repère évite un double résumé simultané.
+    db()->prepare(
+        'UPDATE conversations
+         SET memory_summary=?,memory_last_message_id=?,memory_sensitivity=?,memory_updated_at=NOW()
+         WHERE id=? AND user_id=? AND memory_last_message_id=?'
+    )->execute([mb_substr($r['text'],0,30000), (int)$old[count($old)-1]['id'], $level, $conversationId, $userId, $lastId]);
+
+    record_api_usage($userId, $conversationId, $r['id'], $r['provider'], $r['latency_ms'], $r);
+    return true;
+}
+
+/** Messages pour un fournisseur : rien au-dessus de son habilitation. */
+function build_messages(string $prompt, ?array $conversation, array $recent, array $search, int $clearance): array {
     $system =
         'Tu es l’assistant professionnel d’ATESOU. '.
         'Réponds en français sauf demande contraire. '.
         'N’invente jamais de données métier.';
 
-    // Recherche locale : aucun résultat n'est partagé sans autorisation.
-    try {
-        $knowledgeResults = knowledge_search($prompt, [
-            'max_results' => 6,
-            'max_context_chars' => 6000
-        ]);
+    [$context, $level] = knowledge_provider_context($search, $clearance);
+    if ($context !== '') $system .= "\n\n".$context;
 
-        $knowledgeContext = knowledge_provider_context(
-            $knowledgeResults,
-            6000
-        );
-
-        if ($knowledgeContext !== '') {
-            $system .= "\n\n".$knowledgeContext;
-        }
-    } catch (Throwable $e) {
-        // Une erreur de recherche ne doit pas interrompre le chat.
-        error_log(
-            '[ATESOU knowledge-search] '.mb_substr($e->getMessage(), 0, 250)
-        );
-    }
-
-    if ($summary !== '') {
+    $summary = trim((string)($conversation['memory_summary'] ?? ''));
+    if ($summary !== '' && (int)$conversation['memory_sensitivity'] <= $clearance) {
         $system .= "\n\nMEMOIRE DES ECHANGES PRECEDENTS :\n".$summary;
+        $level = max($level, (int)$conversation['memory_sensitivity']);
     }
 
-    $messages = [
-        ['role'=>'system','content'=>$system]
-    ];
-
-    foreach (format_memory_messages($recent) as $message) {
-        $messages[] = $message;
+    $messages = [['role'=>'system','content'=>$system]];
+    foreach ($recent as $m) {
+        if (!in_array($m['role'],['user','assistant'],true) || (int)$m['sensitivity'] > $clearance) continue;
+        $messages[] = ['role'=>$m['role'],'content'=>(string)$m['content']];
+        $level = max($level, (int)$m['sensitivity']);
     }
+    $messages[] = ['role'=>'user','content'=>$prompt];
 
-    // Basculement automatique entre les fournisseurs.
-    $errors = [];
-    $chosen = null;
-    $answer = '';
-    $elapsed = 0;
+    return [$messages, $level];
+}
 
-    foreach (provider_order() as $id) {
-        if (empty($keys[$id])) {
-            continue;
-        }
+function ai_dispatch(string $prompt, int $conversationId, string $preferred = ''): array {
+    $userId = current_user_id();
+    $conversation = null;
+    $recent = [];
 
-        $started = microtime(true);
-
-        try {
-            $answer = call_provider(
-                $providers[$id],
-                $keys[$id],
-                $messages,
-                1200
-            );
-
-            $elapsed = (int)round((microtime(true)-$started)*1000);
-            $chosen = $id;
-            break;
-
-        } catch (Throwable $e) {
-            $errors[] = $providers[$id]['label'].': '.
-                mb_substr($e->getMessage(),0,220);
-
-            error_log(
-                '[ATESOU failover] '.$id.' : '.
-                mb_substr($e->getMessage(),0,250)
-            );
-        }
-    }
-
-    if ($chosen === null) {
-        throw new RuntimeException(
-            'Tous les fournisseurs IA ont échoué. '.
-            implode(' | ',$errors)
+    if ($conversationId) {
+        $conversation = owned_conversation($userId, $conversationId);
+        // Tout ce qui n'est pas encore résumé (plafonné), sans trou de mémoire.
+        $q = db()->prepare(
+            'SELECT role,content,sensitivity FROM messages
+             WHERE conversation_id=? AND id>? ORDER BY id DESC LIMIT 40'
         );
+        $q->execute([$conversationId, (int)$conversation['memory_last_message_id']]);
+        $recent = array_reverse($q->fetchAll());
     }
 
-    // Enregistrement de la réponse uniquement après succès.
-    db()->prepare(
-        'INSERT INTO messages(conversation_id,role,content,provider,created_at)
-         VALUES(?,?,?,?,NOW())'
-    )->execute([
-        $conversationId,
-        'assistant',
-        $answer,
-        $chosen
-    ]);
+    try {
+        $search = knowledge_search($prompt);
+    } catch (Throwable $e) {
+        error_log('[ATESOU knowledge-search] '.mb_substr($e->getMessage(), 0, 250));
+        $search = [];
+    }
 
-    db()->prepare(
-        'UPDATE conversations SET updated_at=NOW() WHERE id=?'
-    )->execute([$conversationId]);
-
-    record_api_usage(
-        $userId,
-        $conversationId,
-        $chosen,
-        $providers[$chosen],
-        $elapsed
+    $r = call_with_fallback(
+        provider_order($preferred),
+        fn(int $clearance) => build_messages($prompt, $conversation, $recent, $search, $clearance),
+        max_output_tokens()
     );
+
+    $answer = $r['text'];
+    if ($r['truncated']) {
+        $answer .= "\n\n[Réponse coupée : limite de longueur atteinte. Demandez « continue ».]";
+    }
+
+    // Rien n'est enregistré si tous les fournisseurs ont échoué.
+    db()->beginTransaction();
+    try {
+        if (!$conversationId) {
+            $title = mb_substr((string)preg_replace('/\s+/u',' ',$prompt),0,70);
+            db()->prepare('INSERT INTO conversations(user_id,title,created_at,updated_at) VALUES(?,?,NOW(),NOW())')
+                ->execute([$userId, $title ?: 'Nouvelle discussion']);
+            $conversationId = (int)db()->lastInsertId();
+        }
+        $insert = db()->prepare(
+            'INSERT INTO messages(conversation_id,role,content,provider,sensitivity,created_at)
+             VALUES(?,?,?,?,?,NOW())'
+        );
+        // Une question n'est jamais considérée comme publique dans l'historique.
+        $insert->execute([$conversationId,'user',$prompt,null,max(1,$r['level'])]);
+        $insert->execute([$conversationId,'assistant',$answer,$r['id'],$r['level']]);
+        db()->prepare('UPDATE conversations SET updated_at=NOW() WHERE id=?')->execute([$conversationId]);
+        record_api_usage($userId, $conversationId, $r['id'], $r['provider'], $r['latency_ms'], $r);
+        db()->commit();
+    } catch (Throwable $e) {
+        db()->rollBack();
+        throw $e;
+    }
 
     return [
         'answer'=>$answer,
-        'provider'=>$chosen,
-        'provider_label'=>$providers[$chosen]['label'],
+        'provider'=>$r['id'],
+        'provider_label'=>$r['provider']['label'],
         'conversation_id'=>$conversationId,
-        'latency_ms'=>$elapsed,
-        'fallback_used'=>count($errors)>0,
-        'memory_summary_updated'=>$memoryUpdated
+        'latency_ms'=>$r['latency_ms'],
+        'fallback_used'=>$r['failed']>0
     ];
 }

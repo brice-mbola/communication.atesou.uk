@@ -8,7 +8,10 @@ services:
     env_file:
       - /etc/atesou/atesou-communication.env
     volumes:
-      - ./app:/var/www/html
+      # Seul public/ est servi par Apache ; src/ et bin/ restent hors du web.
+      - ./app/public:/var/www/html:ro
+      - ./app/src:/var/www/src:ro
+      - ./app/bin:/var/www/bin:ro
       - /etc/atesou/nvidia_api_key:/run/atesou-keys/nvidia:ro
       - /etc/atesou/gemini_api_key:/run/atesou-keys/gemini:ro
       - /etc/atesou/vaaya_api_key:/run/atesou-keys/vaaya:ro

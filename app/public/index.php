@@ -1,6 +1,6 @@
 <?php
 declare(strict_types=1);
-require __DIR__ . '/src/bootstrap.php';
+require __DIR__ . '/../src/bootstrap.php';
 
 $action = $_GET['action'] ?? 'dashboard';
 if ($action === 'logout') {
@@ -13,11 +13,18 @@ if ($action === 'login' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     csrf_check();
     $login = trim((string)($_POST['login'] ?? ''));
     $password = (string)($_POST['password'] ?? '');
+    if (!login_allowed($login)) {
+        flash('error', 'Trop de tentatives. Réessayez dans '.LOGIN_WINDOW_MINUTES.' minutes.');
+        header('Location: index.php?action=login');
+        exit;
+    }
     $stmt = db()->prepare('SELECT id, display_name, login, password_hash, role, active FROM users WHERE login = ? LIMIT 1');
     $stmt->execute([$login]);
     $user = $stmt->fetch();
     if ($user && (int)$user['active'] === 1 && password_verify($password, $user['password_hash'])) {
         session_regenerate_id(true);
+        login_succeeded($login);
+        $_SESSION['seen_at'] = time();
         $_SESSION['user_id'] = (int)$user['id'];
         $_SESSION['display_name'] = $user['display_name'];
         $_SESSION['role'] = $user['role'];
@@ -39,11 +46,34 @@ if ($action === 'api-chat' && $_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($prompt === '' || mb_strlen($prompt) > 12000) {
             throw new RuntimeException('Message vide ou trop long (maximum 12 000 caractères).');
         }
-        $result = ai_dispatch($prompt, $conversationId);
-        echo json_encode(['ok' => true] + $result, JSON_UNESCAPED_UNICODE);
+        // Libère le verrou de session pendant l'appel au fournisseur.
+        session_write_close();
+        set_time_limit(150);
+        $result = ai_dispatch($prompt, $conversationId, (string)($body['provider'] ?? ''));
+        echo json_encode(['ok' => true] + $result, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
     } catch (Throwable $e) {
         http_response_code(400);
-        echo json_encode(['ok' => false, 'error' => $e->getMessage()], JSON_UNESCAPED_UNICODE);
+        error_log('[ATESOU chat] '.$e->getMessage());
+        // Les messages SQL ne sont pas montrés à l'écran.
+        $message = $e instanceof PDOException ? 'Erreur de base de données.' : $e->getMessage();
+        echo json_encode(['ok' => false, 'error' => $message], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+    }
+    exit;
+}
+if ($action === 'api-memory' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+    require_admin();
+    csrf_check();
+    $userId = current_user_id();
+    session_write_close();
+    set_time_limit(150);
+    ignore_user_abort(true);
+    header('Content-Type: application/json; charset=utf-8');
+    try {
+        $body = json_decode((string)file_get_contents('php://input'), true, 512, JSON_THROW_ON_ERROR);
+        echo json_encode(['ok' => true, 'updated' => update_conversation_memory($userId, (int)($body['conversation_id'] ?? 0))]);
+    } catch (Throwable $e) {
+        http_response_code(400);
+        echo json_encode(['ok' => false]);
     }
     exit;
 }
@@ -91,5 +121,5 @@ if ($conversationId) {
 $history = db()->prepare('SELECT id,title,updated_at FROM conversations WHERE user_id=? ORDER BY updated_at DESC LIMIT 30');
 $history->execute([current_user_id()]);
 $providers = provider_status();
-$usage = db()->query("SELECT provider, COALESCE(SUM(cost_usd),0) total FROM api_usage WHERE created_at >= DATE_FORMAT(NOW(),'%Y-%m-01') GROUP BY provider")->fetchAll();
+$usage = db()->query("SELECT provider, COALESCE(SUM(cost_usd),0) total, COALESCE(SUM(input_tokens),0)+COALESCE(SUM(output_tokens),0) tokens FROM api_usage WHERE created_at >= DATE_FORMAT(NOW(),'%Y-%m-01') GROUP BY provider")->fetchAll();
 render('dashboard', compact('messages','conversationId','currentConversation','history','providers','usage') + ['title'=>'Accueil']);
