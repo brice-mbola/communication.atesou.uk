@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 require_once __DIR__.'/knowledge-search.php';
+require_once __DIR__.'/knowledge-engine.php';
 
 function provider_catalog(): array {
     return [
@@ -267,6 +268,7 @@ function update_conversation_memory(int $userId, int $conversationId): bool {
     $level = $previous !== '' ? (int)$conversation['memory_sensitivity'] : 0;
     $transcript = [];
     foreach ($old as $m) {
+        if ((int)$m['sensitivity'] >= SENSITIVITY_LOCAL) continue;
         $level = max($level, (int)$m['sensitivity']);
         $transcript[] = ($m['role']==='assistant' ? 'ATESOU IA' : 'Utilisateur').': '.mb_substr((string)$m['content'],0,5000);
     }
@@ -346,21 +348,27 @@ function ai_dispatch(string $prompt, int $conversationId, string $preferred = ''
         $recent = array_reverse($q->fetchAll());
     }
 
-    try {
-        $search = knowledge_search($prompt);
-    } catch (Throwable $e) {
-        error_log('[ATESOU knowledge-search] '.mb_substr($e->getMessage(), 0, 250));
-        $search = [];
+    if (knowledge_engine_is_business_question($prompt)) {
+        $r = knowledge_engine_answer($prompt, $preferred);
+    } else {
+        try {
+            $search = knowledge_search($prompt);
+        } catch (Throwable $e) {
+            error_log('[ATESOU knowledge-search] '.mb_substr($e->getMessage(), 0, 250));
+            $search = [];
+        }
+
+        $r = call_with_fallback(
+            provider_order($preferred),
+            fn(int $clearance) => build_messages($prompt, $conversation, $recent, $search, $clearance),
+            max_output_tokens()
+        );
+        $r['usage'] = $r;
+        $r['label'] = $r['provider']['label'];
     }
 
-    $r = call_with_fallback(
-        provider_order($preferred),
-        fn(int $clearance) => build_messages($prompt, $conversation, $recent, $search, $clearance),
-        max_output_tokens()
-    );
-
     $answer = $r['text'];
-    if ($r['truncated']) {
+    if (!empty($r['truncated'])) {
         $answer .= "\n\n[Réponse coupée : limite de longueur atteinte. Demandez « continue ».]";
     }
 
@@ -378,10 +386,12 @@ function ai_dispatch(string $prompt, int $conversationId, string $preferred = ''
              VALUES(?,?,?,?,?,NOW())'
         );
         // Une question n'est jamais considérée comme publique dans l'historique.
-        $insert->execute([$conversationId,'user',$prompt,null,max(1,$r['level'])]);
+        $insert->execute([$conversationId,'user',$prompt,null,$r['level'] >= SENSITIVITY_LOCAL ? 1 : max(1,$r['level'])]);
         $insert->execute([$conversationId,'assistant',$answer,$r['id'],$r['level']]);
         db()->prepare('UPDATE conversations SET updated_at=NOW() WHERE id=?')->execute([$conversationId]);
-        record_api_usage($userId, $conversationId, $r['id'], $r['provider'], $r['latency_ms'], $r);
+        if ($u = $r['usage']) {
+            record_api_usage($userId, $conversationId, $u['id'], $u['provider'], $u['latency_ms'], $u);
+        }
         db()->commit();
     } catch (Throwable $e) {
         db()->rollBack();
@@ -391,7 +401,7 @@ function ai_dispatch(string $prompt, int $conversationId, string $preferred = ''
     return [
         'answer'=>$answer,
         'provider'=>$r['id'],
-        'provider_label'=>$r['provider']['label'],
+        'provider_label'=>$r['label'],
         'conversation_id'=>$conversationId,
         'latency_ms'=>$r['latency_ms'],
         'fallback_used'=>$r['failed']>0

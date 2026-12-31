@@ -4,6 +4,24 @@ Assistant IA interne ATESOU (PHP, MariaDB, Docker).
 
 `app/public/` est le seul dossier servi par Apache. `app/src/` et `app/bin/` sont hors du web.
 
+## Serveur de test (version 1.1.1)
+
+Il faut Git et Docker avec Compose v2.
+
+```bash
+git clone -b v1.1.1 https://github.com/brice-mbola/communication.atesou.uk.git atesou-test
+cd atesou-test
+./deploy/test.sh            # construit et démarre
+./deploy/test.sh admin      # crée votre compte
+./deploy/test.sh key groq   # ajoute une clé IA
+```
+
+Depuis votre ordinateur : `ssh -L 8081:127.0.0.1:8081 utilisateur@serveur`, puis http://localhost:8081.
+
+La base de test contient des données fictives. `./deploy/test.sh import` les remplace par une copie des connaissances de production.
+
+`compose.yaml` reste réservé à la production.
+
 ## Mise à jour d'une installation existante
 
 1. Sauvegarder la base `IA_communication`.
