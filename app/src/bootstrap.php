@@ -32,4 +32,5 @@ function render(string $view, array $data=[]): void {
 }
 require __DIR__.'/auth.php';
 require __DIR__.'/providers.php';
+require __DIR__.'/questions.php';
 if (PHP_SAPI !== 'cli') start_secure_session();

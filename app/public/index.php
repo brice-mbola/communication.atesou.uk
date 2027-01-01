@@ -84,6 +84,23 @@ if (!is_logged_in()) {
 }
 require_admin();
 
+if ($action === 'questions') {
+    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        csrf_check();
+        $id = (int)($_POST['id'] ?? 0);
+        if (($_POST['do'] ?? '') === 'delete') {
+            delete_question($id);
+            flash('success', 'Question supprimée.');
+        } else {
+            $error = save_question($id, (string)($_POST['label'] ?? ''), (string)($_POST['prompt'] ?? ''), (int)($_POST['position'] ?? 100));
+            flash($error ? 'error' : 'success', $error ?? 'Question enregistrée.');
+        }
+        header('Location: index.php?action=questions');
+        exit;
+    }
+    render('questions', ['questions' => quick_questions()]);
+    exit;
+}
 if ($action === 'new-chat') {
     $stmt = db()->prepare('INSERT INTO conversations(user_id, title, created_at, updated_at) VALUES(?,?,NOW(),NOW())');
     $stmt->execute([current_user_id(), 'Nouvelle discussion']);
@@ -122,4 +139,5 @@ $history = db()->prepare('SELECT id,title,updated_at FROM conversations WHERE us
 $history->execute([current_user_id()]);
 $providers = provider_status();
 $usage = db()->query("SELECT provider, COALESCE(SUM(cost_usd),0) total, COALESCE(SUM(input_tokens),0)+COALESCE(SUM(output_tokens),0) tokens FROM api_usage WHERE created_at >= DATE_FORMAT(NOW(),'%Y-%m-01') GROUP BY provider")->fetchAll();
-render('dashboard', compact('messages','conversationId','currentConversation','history','providers','usage') + ['title'=>'Accueil']);
+$questions = quick_questions();
+render('dashboard', compact('questions','messages','conversationId','currentConversation','history','providers','usage') + ['title'=>'Accueil']);

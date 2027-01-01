@@ -1,3 +1,8 @@
+# 1.2.0
+
+- Questions prêtes à cliquer, modifiables dans l'application (« Questions rapides »).
+- Nécessite la migration `database/migrations/002_questions.sql`, à appliquer une fois.
+
 # 1.1.1
 
 - Correctifs d'audit : sécurité, données envoyées aux fournisseurs, fonctionnement.

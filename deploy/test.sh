@@ -19,6 +19,9 @@ case "${1:-start}" in
   start)
     init
     dc up -d --build --wait
+    # Applique la migration 002 une seule fois, y compris sur une base de test existante.
+    has=$(echo "SHOW TABLES LIKE 'quick_questions'" | dc exec -T db sh -c 'mariadb -N -uroot -p"$MARIADB_ROOT_PASSWORD" IA_communication')
+    [ -n "$has" ] || dc exec -T db sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" IA_communication' < ../database/migrations/002_questions.sql
     echo "Prêt : http://localhost:${APP_PORT:-8081}"
     echo "Ensuite : ./deploy/test.sh admin   puis   ./deploy/test.sh key groq" ;;
   admin) dc exec web php /var/www/bin/create-admin.php ;;
