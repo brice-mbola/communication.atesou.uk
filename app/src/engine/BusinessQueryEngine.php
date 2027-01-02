@@ -37,7 +37,8 @@ final class BusinessQueryEngine
                 ];
 
                 foreach ($metadata['relationships'] as $relation) {
-                    if ($relation['status'] !== 'confirmed') {
+                    if ($relation['status'] !== 'confirmed'
+                        || table_blocked($relation['references_database'], $relation['references_table'])) {
                         continue;
                     }
 
