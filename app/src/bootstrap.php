@@ -33,7 +33,7 @@ function render(string $view, array $data=[]): void {
 require __DIR__.'/auth.php';
 require __DIR__.'/providers.php';
 require __DIR__.'/questions.php';
-require __DIR__.'/functions.php';
+require_once __DIR__.'/functions.php';
 require __DIR__.'/commands.php';
 require __DIR__.'/data-overview.php';
 // La version dans l'adresse oblige le navigateur à recharger après une mise à jour.
