@@ -34,4 +34,9 @@ require __DIR__.'/auth.php';
 require __DIR__.'/providers.php';
 require __DIR__.'/questions.php';
 require __DIR__.'/functions.php';
+require __DIR__.'/commands.php';
+require __DIR__.'/data-overview.php';
+// La version dans l'adresse oblige le navigateur à recharger après une mise à jour.
+function app_version(): string { return trim((string)@file_get_contents(__DIR__.'/VERSION')); }
+function asset(string $name): string { return 'assets/'.$name.'?v='.rawurlencode(app_version()); }
 if (PHP_SAPI !== 'cli') start_secure_session();

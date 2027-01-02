@@ -1,5 +1,5 @@
 <?php $flash=$_SESSION['flash']??null; unset($_SESSION['flash']); ?>
-<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Questions rapides · ATESOU</title><link rel="stylesheet" href="assets/style.css"></head>
+<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Questions rapides · ATESOU</title><link rel="stylesheet" href="<?=h(asset('style.css'))?>"></head>
 <body><main class="questions-page">
 <p><a class="primary" href="index.php">← Retour au chat</a></p>
 <h1>Questions rapides</h1>

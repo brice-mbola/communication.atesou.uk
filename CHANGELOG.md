@@ -1,3 +1,12 @@
+# 1.3.2
+
+- « Mes conversations » : liste, réouverture et renommage. Une discussion vide est réutilisée.
+- Page « Données métier » : tables lisibles et état de la synchronisation.
+- Les phrases comme « synthèse de décembre 2026 » ou « solde de X » lancent les mêmes lectures que les boutons.
+- Fret : les paiements enregistrés sont affichés à côté de la colonne « fret payé ».
+- Les fichiers CSS et JavaScript portent la version (plus de cache après une mise à jour).
+- « Paramètres » renommé « Sécurité ». Aucune migration de base.
+
 # 1.3.1
 
 - Boutons de fonctions à résultat direct (SQL fixe, sans IA), avec choix du mois.

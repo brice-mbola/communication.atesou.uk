@@ -348,7 +348,17 @@ function ai_dispatch(string $prompt, int $conversationId, string $preferred = ''
         $recent = array_reverse($q->fetchAll());
     }
 
-    if (knowledge_engine_is_business_question($prompt)) {
+    $command = function_match($prompt);
+    if ($command) {
+        try {
+            $text = run_function(...$command)['answer'];
+        } catch (Throwable $e) {
+            error_log('[ATESOU fonction] '.$e->getMessage());
+            $text = $e instanceof DomainException ? $e->getMessage() : 'Lecture impossible. Aucun chiffre n’est affiché.';
+        }
+        $r = ['text'=>$text, 'id'=>'local', 'label'=>'ATESOU · lecture directe', 'level'=>SENSITIVITY_LOCAL,
+              'usage'=>null, 'failed'=>0, 'latency_ms'=>0];
+    } elseif (knowledge_engine_is_business_question($prompt)) {
         $r = knowledge_engine_answer($prompt, $preferred);
     } else {
         try {
@@ -386,7 +396,7 @@ function ai_dispatch(string $prompt, int $conversationId, string $preferred = ''
              VALUES(?,?,?,?,?,NOW())'
         );
         // Une question n'est jamais considérée comme publique dans l'historique.
-        $insert->execute([$conversationId,'user',$prompt,null,$r['level'] >= SENSITIVITY_LOCAL ? 1 : max(1,$r['level'])]);
+        $insert->execute([$conversationId,'user',$prompt,null,$command ? SENSITIVITY_LOCAL : ($r['level'] >= SENSITIVITY_LOCAL ? 1 : max(1,$r['level']))]);
         $insert->execute([$conversationId,'assistant',$answer,$r['id'],$r['level']]);
         db()->prepare('UPDATE conversations SET updated_at=NOW() WHERE id=?')->execute([$conversationId]);
         if ($u = $r['usage']) {

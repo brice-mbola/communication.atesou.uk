@@ -60,8 +60,13 @@ function fn_voyages(array $p, bool $list): string {
         FROM transport.transport_etapes e JOIN transport.transport_voyages v ON v.id=e.voyage_id
         WHERE v.statut='valide' AND v.date >= ? AND v.date < ?", $p)[0];
     $out = ["Voyages validés : {$c['valides']} ; brouillons : {$c['brouillons']}",
-        'Fret des voyages validés : '.fn_money($t['fret']).' (payé : '.fn_money($t['paye']).')',
+        'Fret des voyages validés : '.fn_money($t['fret']).' (colonne « fret payé » des étapes : '.fn_money($t['paye']).')',
         'Charges : gasoil '.fn_money($t['gasoil']).', déplacement '.fn_money($t['deplacement']).', docker '.fn_money($t['docker'])];
+    // Seconde source, affichée à part : les deux ne sont pas additionnées.
+    $recorded = fn_rows("SELECT COALESCE(SUM(p.montant),0) t FROM transport.transport_paiements p
+        JOIN transport.transport_etapes e ON e.id=p.etape_id JOIN transport.transport_voyages v ON v.id=e.voyage_id
+        WHERE v.statut='valide' AND v.date >= ? AND v.date < ?", $p)[0]['t'];
+    $out[] = 'Paiements de fret enregistrés pour ces voyages : '.fn_money($recorded);
     if ($list) {
         $rows = fn_rows("SELECT v.date, v.statut, c.immatriculation, u.nom convoyeur FROM transport.transport_voyages v
             LEFT JOIN transport.transport_camions c ON c.id=v.camion_id

@@ -116,7 +116,19 @@ if ($action === 'questions') {
     render('questions', ['questions' => quick_questions()]);
     exit;
 }
+if ($action === 'data') {
+    render('data', data_overview());
+    exit;
+}
 if ($action === 'new-chat') {
+    // Réutilise une discussion vide au lieu d'en créer une à chaque clic.
+    $empty = db()->prepare("SELECT c.id FROM conversations c LEFT JOIN messages m ON m.conversation_id=c.id
+        WHERE c.user_id=? AND c.title='Nouvelle discussion' AND m.id IS NULL ORDER BY c.id DESC LIMIT 1");
+    $empty->execute([current_user_id()]);
+    if ($id = $empty->fetchColumn()) {
+        header('Location: index.php?conversation=' . (int)$id);
+        exit;
+    }
     $stmt = db()->prepare('INSERT INTO conversations(user_id, title, created_at, updated_at) VALUES(?,?,NOW(),NOW())');
     $stmt->execute([current_user_id(), 'Nouvelle discussion']);
     header('Location: index.php?conversation=' . db()->lastInsertId());
@@ -150,7 +162,7 @@ if ($conversationId) {
         $messages = $stmt->fetchAll();
     } else { $conversationId = 0; }
 }
-$history = db()->prepare('SELECT id,title,updated_at FROM conversations WHERE user_id=? ORDER BY updated_at DESC LIMIT 30');
+$history = db()->prepare('SELECT id,title,updated_at FROM conversations WHERE user_id=? ORDER BY updated_at DESC LIMIT 100');
 $history->execute([current_user_id()]);
 $providers = provider_status();
 $usage = db()->query("SELECT provider, COALESCE(SUM(cost_usd),0) total, COALESCE(SUM(input_tokens),0)+COALESCE(SUM(output_tokens),0) tokens FROM api_usage WHERE created_at >= DATE_FORMAT(NOW(),'%Y-%m-01') GROUP BY provider")->fetchAll();
