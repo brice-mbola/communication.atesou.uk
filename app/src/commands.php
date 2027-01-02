@@ -5,7 +5,7 @@ declare(strict_types=1);
  * Phrases tapées qui correspondent exactement à un bouton.
  * Au moindre mot en trop, la question suit le circuit habituel.
  */
-require_once __DIR__.'/knowledge-search.php';
+require_once __DIR__.'/text.php';
 
 const MONTHS_FR = ['janvier'=>1,'fevrier'=>2,'mars'=>3,'avril'=>4,'mai'=>5,'juin'=>6,
     'juillet'=>7,'aout'=>8,'septembre'=>9,'octobre'=>10,'novembre'=>11,'decembre'=>12];

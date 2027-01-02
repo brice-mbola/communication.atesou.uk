@@ -40,6 +40,8 @@ final class DatabaseManager
                 PDO::ATTR_STRINGIFY_FETCHES => false
             ]
         );
+        // Lecture seule, en plus des droits du compte MariaDB.
+        self::$pdo->exec('SET SESSION TRANSACTION READ ONLY');
 
         return self::$pdo;
     }

@@ -18,7 +18,7 @@ cd atesou-test
 
 Depuis votre ordinateur : `ssh -L 8081:127.0.0.1:8081 utilisateur@serveur`, puis http://localhost:8081.
 
-La base de test contient des données fictives. `./deploy/test.sh import` les remplace par une copie des connaissances de production.
+La base de test contient des données fictives.
 
 `compose.yaml` reste réservé à la production.
 
@@ -27,27 +27,16 @@ La base de test contient des données fictives. `./deploy/test.sh import` les re
 1. Sauvegarder la base `IA_communication`.
 2. `mariadb IA_communication < database/migrations/001_audit.sql`
 3. `docker compose up -d --force-recreate`
-4. Adapter les tâches planifiées : `php /var/www/bin/knowledge-sync.php`
-5. Lancer une synchronisation.
 
-Installation neuve : appliquer `database/schema.sql` (déduit du code), puis la migration.
+Installation neuve : appliquer `database/schema.sql`, puis les migrations dans l'ordre.
 
-## Données envoyées aux fournisseurs IA
+Depuis la 1.3.3, l'application ne garde aucune copie des données métier : supprimez toute tâche
+planifiée qui lance `knowledge-sync.php`, puis appliquez `004_supprime_copie.sql`.
 
-Après la migration, **aucune donnée métier n'est envoyée** tant qu'elle n'est pas autorisée, source par source :
+## Données métier et fournisseurs IA
 
-```sql
-UPDATE knowledge_sources
-SET provider_enabled = 1,
-    provider_columns = '["date_depart","statut"]',  -- colonnes autorisées à sortir
-    sensitivity = 1,                                -- 0 public, 1 interne, 2 sensible
-    date_column = 'date_depart'                     -- pour les totaux par période
-WHERE source_schema = 'transport' AND source_table = 'transport_voyages';
-```
-
-(Noms de colonnes à adapter. `date_column` doit figurer dans `allowed_columns`.)
-
-N'autorisez pas de texte libre (`nom`, `motif`, `description`) s'il peut contenir des noms de personnes.
+Les bases métier sont lues en direct, avec un compte en lecture seule. Par défaut, aucune ligne
+n'est envoyée à un fournisseur IA (`ATESOU_PROVIDER_DATA_SHARING` différent de 1).
 
 ## Réglages (fichier d'environnement)
 

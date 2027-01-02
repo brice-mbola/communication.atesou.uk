@@ -1,6 +1,6 @@
 -- Correctifs d'audit. Ré-exécutable. Sauvegarder la base avant.
 -- Niveaux de sensibilité : 0 = public, 1 = interne, 2 = sensible.
-ALTER TABLE knowledge_sources
+ALTER TABLE IF EXISTS knowledge_sources
   ADD COLUMN IF NOT EXISTS provider_columns LONGTEXT NULL,
   ADD COLUMN IF NOT EXISTS sensitivity TINYINT UNSIGNED NOT NULL DEFAULT 2,
   ADD COLUMN IF NOT EXISTS date_column VARCHAR(64) NULL;

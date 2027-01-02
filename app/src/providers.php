@@ -1,7 +1,6 @@
 <?php
 declare(strict_types=1);
 
-require_once __DIR__.'/knowledge-search.php';
 require_once __DIR__.'/knowledge-engine.php';
 
 function provider_catalog(): array {
@@ -306,14 +305,13 @@ function update_conversation_memory(int $userId, int $conversationId): bool {
 }
 
 /** Messages pour un fournisseur : rien au-dessus de son habilitation. */
-function build_messages(string $prompt, ?array $conversation, array $recent, array $search, int $clearance): array {
+function build_messages(string $prompt, ?array $conversation, array $recent, int $clearance): array {
     $system =
         'Tu es l’assistant professionnel d’ATESOU. '.
         'Réponds en français sauf demande contraire. '.
         'N’invente jamais de données métier.';
 
-    [$context, $level] = knowledge_provider_context($search, $clearance);
-    if ($context !== '') $system .= "\n\n".$context;
+    $level = 0;
 
     $summary = trim((string)($conversation['memory_summary'] ?? ''));
     if ($summary !== '' && (int)$conversation['memory_sensitivity'] <= $clearance) {
@@ -361,16 +359,9 @@ function ai_dispatch(string $prompt, int $conversationId, string $preferred = ''
     } elseif (knowledge_engine_is_business_question($prompt)) {
         $r = knowledge_engine_answer($prompt, $preferred);
     } else {
-        try {
-            $search = knowledge_search($prompt);
-        } catch (Throwable $e) {
-            error_log('[ATESOU knowledge-search] '.mb_substr($e->getMessage(), 0, 250));
-            $search = [];
-        }
-
         $r = call_with_fallback(
             provider_order($preferred),
-            fn(int $clearance) => build_messages($prompt, $conversation, $recent, $search, $clearance),
+            fn(int $clearance) => build_messages($prompt, $conversation, $recent, $clearance),
             max_output_tokens()
         );
         $r['usage'] = $r;

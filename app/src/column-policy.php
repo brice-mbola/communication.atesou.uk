@@ -35,8 +35,3 @@ function column_storable(mixed $c): bool {
 function column_sendable(mixed $c): bool {
     return column_storable($c) && !preg_match(COLUMN_PERSONAL, $c);
 }
-
-function json_list(?string $json): array {
-    $v = json_decode((string)$json, true);
-    return is_array($v) ? array_values($v) : [];
-}

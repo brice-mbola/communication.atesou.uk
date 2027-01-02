@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage : ./deploy/test.sh [start|admin|key|import|logs|stop|reset]
+# Usage : ./deploy/test.sh [start|admin|key|logs|stop|reset]
 set -euo pipefail
 cd "$(dirname "$0")"
 dc() { docker compose -f compose.test.yaml "$@"; }
@@ -31,17 +31,6 @@ case "${1:-start}" in
     read -rsp "Clé $2 (saisie masquée) : " k; echo
     printf '%s' "$k" > "private/secrets/$2"; chmod 644 "private/secrets/$2"
     echo "Clé enregistrée." ;;
-  import)
-    # Lit les tables de connaissances de la production et remplace la démo.
-    src="${2:-mariadb-blazesql}"
-    echo "Copie de DONNEES REELLES depuis $src vers la base de test."
-    read -rp "Continuer ? (oui) " a; [ "$a" = oui ] || exit 1
-    dump=private/import.sql
-    (umask 077; docker exec "$src" sh -c 'mariadb-dump -uroot -p"$MARIADB_ROOT_PASSWORD" --no-create-info --complete-insert --single-transaction IA_communication knowledge_sources knowledge_records' > "$dump")
-    { echo 'DELETE FROM knowledge_records; DELETE FROM knowledge_sources;'; cat "$dump"; } |
-      dc exec -T db sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" IA_communication'
-    rm -f "$dump"
-    echo "Import terminé." ;;
   logs) dc logs -f web ;;
   stop) dc down ;;
   reset) dc down -v; echo "Base de test effacée." ;;

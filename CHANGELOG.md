@@ -1,3 +1,10 @@
+# 1.3.3
+
+- Toutes les réponses chiffrées lisent les bases métier en direct, en lecture seule.
+- La copie locale et sa synchronisation sont retirées. Migration 004 : efface les données copiées.
+- L'IA ne reçoit plus d'extraits de la copie.
+- Les tables internes (utilisateurs, journaux, paramètres, GPS) sont exclues du moteur et de la page « Données métier ».
+
 # 1.3.2
 
 - « Mes conversations » : liste, réouverture et renommage. Une discussion vide est réutilisée.

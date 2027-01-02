@@ -24,6 +24,7 @@ final class SchemaCatalog
             $catalog[$database] = [];
 
             foreach ($this->repository->tables($database) as $table) {
+                if (table_blocked($database, $table)) continue;
                 $stmt = $this->pdo->prepare(
                     'SELECT COLUMN_NAME, DATA_TYPE, COLUMN_TYPE,
                             IS_NULLABLE, COLUMN_KEY, EXTRA

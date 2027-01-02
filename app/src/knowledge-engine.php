@@ -7,9 +7,9 @@ declare(strict_types=1);
  * Le fournisseur reçoit la question et les noms de tables et colonnes,
  * jamais les lignes métier. Aucun SQL venant du modèle n'est exécuté.
  */
-require_once __DIR__.'/knowledge-search.php';
+require_once __DIR__.'/text.php';
+require_once __DIR__.'/functions.php';
 require_once __DIR__.'/engine/BusinessQueryEngine.php';
-require_once __DIR__.'/knowledge-business-v3.php';
 
 /** Une réponse locale ne part jamais chez un fournisseur (habilitation max : 2). */
 const SENSITIVITY_LOCAL = 3;
@@ -108,9 +108,10 @@ function knowledge_engine_answer(string $question, string $preferred = ''): arra
     $started = microtime(true);
     $result = ['id'=>'local', 'label'=>'ATESOU · moteur SQL local', 'level'=>SENSITIVITY_LOCAL, 'usage'=>null, 'failed'=>0];
     try {
-        $balance = knowledge_business_v3_balance_answer($question);
-        if ($balance !== null) {
-            $result['text'] = $balance;
+        // Les soldes sont calculés par la fonction fixe, sur les données en direct.
+        if (preg_match('/\bsolde\b\s*(?:(?:de|du|des)\s+|d[\'’]\s*)?(.+?)[\s?!.;,]*$/iu', $question, $m)
+            && !preg_match('/\bcaisse\b/iu', $m[1])) {
+            $result['text'] = fn_solde($m[1]);
         } else {
             $engine = new BusinessQueryEngine();
             $plan = knowledge_engine_fast_plan($question);
