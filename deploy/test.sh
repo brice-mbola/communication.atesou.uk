@@ -11,7 +11,7 @@ init() {
     pw=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
     rpw=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
     printf 'MARIADB_DATABASE=IA_communication\nMARIADB_USER=atesou\nMARIADB_PASSWORD=%s\nMARIADB_ROOT_PASSWORD=%s\n' "$pw" "$rpw" > private/db.env
-    printf 'COMM_DB_HOST=db\nCOMM_DB_NAME=IA_communication\nCOMM_DB_USER=atesou\nCOMM_DB_PASSWORD=%s\n' "$pw" > private/app.env
+    printf 'COMM_DB_HOST=db\nCOMM_DB_NAME=IA_communication\nCOMM_DB_USER=atesou\nCOMM_DB_PASSWORD=%s\nAPPDB_HOST=db\nAPPDB_USER=atesou\nAPPDB_PASSWORD=%s\n' "$pw" "$pw" > private/app.env
   fi
 }
 

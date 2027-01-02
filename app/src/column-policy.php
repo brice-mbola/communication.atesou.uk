@@ -8,6 +8,9 @@ const COLUMN_SECRET = '/password|passwd|pwd|mdp|secret|token|hash|api[_-]?key|pr
 /* Filet de sécurité : jamais envoyées à un fournisseur, même si autorisées. */
 const COLUMN_PERSONAL = '/phone|telephone|email|address|adresse|photo|salary|salaire|reference|user_id|created_by|updated_by|annule_par|valide_par|cree_par|convoyeur_id/i';
 
+/* Moteur SQL (lecture directe) : secrets jamais lus. */
+const COLUMN_SQL_SECRET = '/password|passwd|pwd|mdp|mot[_-]?de[_-]?passe|secret|token|hash|api[_-]?key|private[_-]?key|credential/i';
+
 const BLOCKED_TABLES = [
     'actionnaires.audit_log',
     'actionnaires.login_attempts',

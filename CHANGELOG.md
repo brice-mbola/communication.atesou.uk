@@ -1,3 +1,13 @@
+# 1.3.0
+
+- Moteur SQL V3 du serveur intégré (lecture directe, jointures confirmées).
+- Calcul du solde d'un tiers branché au chat (il n'était appelé nulle part).
+- Corrections : jours entiers sur les colonnes date et heure, sommes à jointures répétées refusées,
+  secrets (token, clé API, hash) exclus, date du jour donnée au PlanBuilder.
+- Partage avec l'IA : le commentaire s'ajoute au résultat local sans le remplacer.
+- Étape de reformulation par Vaaya retirée.
+- Non repris (appelés nulle part) : knowledge-discovery-v3.php et knowledge-relations-v3.php.
+
 # 1.2.0
 
 - Questions prêtes à cliquer, modifiables dans l'application (« Questions rapides »).
