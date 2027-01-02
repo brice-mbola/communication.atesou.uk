@@ -60,6 +60,21 @@ if ($action === 'api-chat' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     }
     exit;
 }
+if ($action === 'api-function' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+    require_admin();
+    csrf_check();
+    header('Content-Type: application/json; charset=utf-8');
+    try {
+        $body = json_decode((string)file_get_contents('php://input'), true, 512, JSON_THROW_ON_ERROR);
+        $result = function_dispatch((string)($body['function'] ?? ''), (string)($body['month'] ?? ''), (string)($body['param'] ?? ''), (int)($body['conversation_id'] ?? 0));
+        echo json_encode(['ok' => true] + $result, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+    } catch (Throwable $e) {
+        http_response_code(400);
+        error_log('[ATESOU fonction] '.$e->getMessage());
+        echo json_encode(['ok' => false, 'error' => $e instanceof DomainException ? $e->getMessage() : 'Lecture impossible. Voir le journal du conteneur.']);
+    }
+    exit;
+}
 if ($action === 'api-memory' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     require_admin();
     csrf_check();

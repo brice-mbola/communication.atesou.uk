@@ -1,3 +1,9 @@
+# 1.3.1
+
+- Boutons de fonctions à résultat direct (SQL fixe, sans IA), avec choix du mois.
+- Les réponses en direct gardent leurs retours à la ligne.
+- `database/migrations/003_functions.sql` retire les anciennes questions par défaut (facultatif).
+
 # 1.3.0
 
 - Moteur SQL V3 du serveur intégré (lecture directe, jointures confirmées).
